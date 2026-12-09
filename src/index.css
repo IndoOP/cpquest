@@ -1,0 +1,167 @@
+@import "tailwindcss";
+
+:root {
+  --cf-bg: #0d0f1a;
+  --cf-panel: #171a2b;
+  --cf-panel-alt: #1e2238;
+  --cf-border: #2e3354;
+  --cf-text: #e8e6f0;
+  --cf-muted: #9398b8;
+  --cf-green: #5dff8f;
+  --cf-amber: #ffc857;
+  --cf-cyan: #4cc9f0;
+  --cf-red: #ff5d73;
+  --cf-purple: #b388ff;
+}
+
+* {
+  box-sizing: border-box;
+  border-radius: 0 !important;
+}
+
+body {
+  margin: 0;
+  background-color: var(--cf-bg);
+  color: var(--cf-text);
+  font-family: 'Silkscreen', 'VT323', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-x: hidden;
+}
+
+.font-pixel-heading {
+  font-family: 'Press Start 2P', ui-monospace, monospace;
+  letter-spacing: 0.03em;
+}
+
+.font-pixel-body {
+  font-family: 'Silkscreen', 'VT323', ui-monospace, monospace;
+}
+
+.font-pixel-retro {
+  font-family: 'VT323', ui-monospace, monospace;
+}
+
+.pixelated {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+/* Stacked box-shadow pixel borders (4px grid, no blur, no soft shadows) */
+.pixel-box {
+  --b: var(--cf-border);
+  background-color: var(--cf-panel);
+  box-shadow:
+    4px 0 0 0 var(--b),
+    -4px 0 0 0 var(--b),
+    0 4px 0 0 var(--b),
+    0 -4px 0 0 var(--b);
+  margin: 4px;
+}
+
+.pixel-box-green {
+  --b: var(--cf-green);
+}
+
+.pixel-box-amber {
+  --b: var(--cf-amber);
+}
+
+.pixel-box-cyan {
+  --b: var(--cf-cyan);
+}
+
+.pixel-box-red {
+  --b: var(--cf-red);
+}
+
+.pixel-btn {
+  --b: var(--cf-border);
+  --btn-bg: #222640;
+  --btn-fg: var(--cf-text);
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background-color: var(--btn-bg);
+  color: var(--btn-fg);
+  border: none;
+  padding: 8px 16px;
+  cursor: pointer;
+  font-family: 'Press Start 2P', ui-monospace, monospace;
+  font-size: 10px;
+  line-height: 1.4;
+  text-transform: uppercase;
+  box-shadow:
+    3px 0 0 0 var(--b),
+    -3px 0 0 0 var(--b),
+    0 3px 0 0 var(--b),
+    0 -3px 0 0 var(--b),
+    inset -3px -3px 0 0 rgba(0, 0, 0, 0.35),
+    inset 3px 3px 0 0 rgba(255, 255, 255, 0.12);
+  transition: transform 60ms steps(2);
+}
+
+.pixel-btn:hover:not(:disabled) {
+  filter: brightness(1.12);
+}
+
+.pixel-btn:active:not(:disabled) {
+  transform: translate(2px, 2px);
+  box-shadow:
+    3px 0 0 0 var(--b),
+    -3px 0 0 0 var(--b),
+    0 3px 0 0 var(--b),
+    0 -3px 0 0 var(--b),
+    inset 2px 2px 0 0 rgba(0, 0, 0, 0.45);
+}
+
+.pixel-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Optional CRT scanlines overlay */
+.crt-overlay {
+  pointer-events: none;
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: repeating-linear-gradient(
+    to bottom,
+    rgba(0, 0, 0, 0) 0px,
+    rgba(0, 0, 0, 0) 2px,
+    rgba(0, 0, 0, 0.16) 3px,
+    rgba(0, 0, 0, 0.16) 4px
+  );
+}
+
+/* Pixel spinner animation */
+@keyframes pixel-step-spin {
+  0% { transform: rotate(0deg); }
+  25% { transform: rotate(90deg); }
+  50% { transform: rotate(180deg); }
+  75% { transform: rotate(270deg); }
+  100% { transform: rotate(360deg); }
+}
+
+.pixel-spin {
+  animation: pixel-step-spin 0.9s steps(4) infinite;
+}
+
+/* Custom pixel scrollbar */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: #0d0f1a;
+}
+::-webkit-scrollbar-thumb {
+  background: #2e3354;
+  border: 2px solid #0d0f1a;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #4cc9f0;
+}
