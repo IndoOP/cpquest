@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useRef, useState } from 'react';
 import { ALL_CF_TAGS } from '../../domain/melo';
 import type { UserSettings } from '../../domain/types';
 import { PixelBadge, PixelButton, PixelCard } from '../pixel';
@@ -8,6 +8,8 @@ interface SettingsPageProps {
   settings: UserSettings;
   onUpdateSettings: (patch: Partial<UserSettings>) => void;
   onRegeneratePlan: () => void;
+  onExportData: () => string;
+  onImportData: (jsonText: string) => void;
   onLogout: () => void;
 }
 
@@ -28,8 +30,37 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   settings,
   onUpdateSettings,
   onRegeneratePlan,
+  onExportData,
+  onImportData,
   onLogout,
 }) => {
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [backupMsg, setBackupMsg] = useState<string | null>(null);
+
+  const handleDownloadBackup = () => {
+    const json = onExportData();
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `cp-quest-${handle}-backup.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setBackupMsg('Backup exported.');
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      onImportData(text);
+      setBackupMsg('Backup imported successfully!');
+    } catch {
+      setBackupMsg('Invalid backup JSON file.');
+    }
+    e.target.value = '';
+  };
   const tzOptions = COMMON_TIMEZONES.includes(settings.timeZone)
     ? COMMON_TIMEZONES
     : [settings.timeZone, ...COMMON_TIMEZONES];
@@ -203,16 +234,46 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         </div>
       </PixelCard>
 
-      <PixelCard title="ACCOUNT & PRIVACY" accent="red">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="text-xs text-[#9398b8]">
-            Signed in as <span className="text-[#5dff8f]">{handle}</span>. CF
-            Quest only reads public Codeforces API data and stores your progress
-            locally in IndexedDB / localStorage.
+      <PixelCard title="DATA BACKUP & ACCOUNT" accent="red">
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-[#2e3354] pb-3">
+            <div className="text-xs text-[#a8aed0]">
+              Your settings, quest history, and feedback live in localStorage.
+              Export a JSON backup anytime.
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <PixelButton size="sm" variant="cyan" onClick={handleDownloadBackup}>
+                Export JSON
+              </PixelButton>
+              <PixelButton
+                size="sm"
+                variant="amber"
+                onClick={() => fileInputRef.current?.click()}
+              >
+                Import JSON
+              </PixelButton>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="application/json,.json"
+                onChange={handleFileChange}
+                className="hidden"
+              />
+            </div>
           </div>
-          <PixelButton size="sm" variant="danger" onClick={onLogout}>
-            Switch Handle / Logout
-          </PixelButton>
+          {backupMsg && (
+            <div className="text-xs text-[#5dff8f]">{backupMsg}</div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="text-xs text-[#a8aed0]">
+              Signed in as <span className="text-[#5dff8f]">{handle}</span>. CP
+              Quest only reads public Codeforces API data.
+            </div>
+            <PixelButton size="sm" variant="danger" onClick={onLogout}>
+              Switch Handle / Logout
+            </PixelButton>
+          </div>
         </div>
       </PixelCard>
 

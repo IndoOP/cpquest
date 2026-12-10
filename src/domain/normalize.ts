@@ -173,8 +173,9 @@ export function computeConsistency(
 
   if (activeDays.size === 0) {
     return {
+      hasHistory: false,
       activeDays,
-      gapDays: 999,
+      gapDays: 0,
       active7: 0,
       active28: 0,
       activeRate: 0,
@@ -222,6 +223,7 @@ export function computeConsistency(
   }
 
   return {
+    hasHistory: true,
     activeDays,
     gapDays,
     active7,

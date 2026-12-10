@@ -42,7 +42,11 @@ async function fetchWithRetry<T>(
     lastRequestAt = Date.now();
 
     try {
-      const res = await fetch(url, { headers: { Accept: 'application/json' } });
+      const noCache = method === 'user.status' || method === 'user.info';
+      const res = await fetch(url, {
+        headers: { Accept: 'application/json' },
+        cache: noCache ? 'no-store' : 'default',
+      });
 
       if (res.status === 503 || res.status === 429) {
         if (attempt < MAX_RETRIES) {

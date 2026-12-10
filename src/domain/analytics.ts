@@ -1,9 +1,12 @@
+import { effectiveDifficulty, getTagStatus, meanTagOffset, solveProbability } from './melo';
 import { formatDateInTz } from './normalize';
-import { getTagStatus } from './melo';
-import type {
-  SkillModel,
-  SolvedEntry,
-  TagStatus,
+import {
+  DEFAULT_MELO_PARAMS,
+  type CatalogProblem,
+  type ProblemOutcome,
+  type SkillModel,
+  type SolvedEntry,
+  type TagStatus,
 } from './types';
 
 export interface RatingBucket {
@@ -24,6 +27,115 @@ export function buildRatingHistogram(
   return Array.from(counts.entries())
     .sort((a, b) => a[0] - b[0])
     .map(([rating, count]) => ({ rating, count }));
+}
+
+export function buildAttemptedHistogram(
+  attempted: Set<string>,
+  catalog: CatalogProblem[],
+  bucketSize = 200
+): RatingBucket[] {
+  const catalogMap = new Map(catalog.map((c) => [c.key, c]));
+  const counts = new Map<number, number>();
+  for (const key of attempted) {
+    const item = catalogMap.get(key);
+    if (!item || item.rating <= 0) continue;
+    const b = Math.floor(item.rating / bucketSize) * bucketSize;
+    counts.set(b, (counts.get(b) ?? 0) + 1);
+  }
+  return Array.from(counts.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([rating, count]) => ({ rating, count }));
+}
+
+export interface Div2ReadinessSlot {
+  letter: string;
+  avgRating: number;
+  pEstimated: number;
+  verdict: 'Likely' | 'Toss-up' | 'Stretch';
+}
+
+export function buildDiv2Readiness(
+  catalog: CatalogProblem[],
+  contestNames: Map<number, string>,
+  model: SkillModel
+): Div2ReadinessSlot[] {
+  const div2Problems = catalog
+    .filter((p) => {
+      const name = (contestNames.get(p.contestId) ?? '').toLowerCase();
+      return name.includes('div. 2') || name.includes('div.2');
+    })
+    .sort((a, b) => b.contestId - a.contestId);
+
+  // Use the most recent ~30 Div. 2 contests
+  const recentContests = new Set<number>();
+  for (const p of div2Problems) {
+    recentContests.add(p.contestId);
+    if (recentContests.size >= 30) break;
+  }
+
+  const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
+  const result: Div2ReadinessSlot[] = [];
+
+  for (const letter of letters) {
+    const group = div2Problems.filter(
+      (p) => recentContests.has(p.contestId) && p.index.charAt(0).toUpperCase() === letter
+    );
+    if (group.length === 0) continue;
+
+    let ratingSum = 0;
+    let pSum = 0;
+    for (const p of group) {
+      ratingSum += p.rating;
+      const dEff = effectiveDifficulty(p.rating, p.popZ, DEFAULT_MELO_PARAMS.gamma);
+      const thetaEff = model.thetaFinal + meanTagOffset(p.tags, model.delta);
+      pSum += solveProbability(thetaEff, dEff);
+    }
+
+    const avgRating = Math.round(ratingSum / group.length);
+    const pEstimated = pSum / group.length;
+    const verdict: Div2ReadinessSlot['verdict'] =
+      pEstimated >= 0.65 ? 'Likely' : pEstimated >= 0.4 ? 'Toss-up' : 'Stretch';
+
+    result.push({ letter, avgRating, pEstimated, verdict });
+  }
+
+  return result;
+}
+
+export interface RevisitItem {
+  key: string;
+  contestId: number;
+  index: string;
+  name: string;
+  rating: number;
+  tags: string[];
+  wrongBeforeAC: number;
+  daysAgo: number;
+}
+
+export function buildRevisitQueue(
+  outcomes: ProblemOutcome[],
+  nowSeconds: number,
+  minDaysAgo = 14
+): RevisitItem[] {
+  const items: RevisitItem[] = [];
+  for (const o of outcomes) {
+    if (o.solvedAt === undefined || o.wrongBeforeAC < 2) continue;
+    const daysAgo = Math.floor((nowSeconds - o.solvedAt) / 86400);
+    if (daysAgo < minDaysAgo) continue;
+    items.push({
+      key: o.key,
+      contestId: o.contestId,
+      index: o.index,
+      name: o.name,
+      rating: o.rating,
+      tags: o.tags,
+      wrongBeforeAC: o.wrongBeforeAC,
+      daysAgo,
+    });
+  }
+  items.sort((a, b) => b.wrongBeforeAC - a.wrongBeforeAC || b.daysAgo - a.daysAgo);
+  return items;
 }
 
 export interface TagMasteryRow {

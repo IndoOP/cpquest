@@ -37,6 +37,7 @@ export interface CatalogProblem {
 }
 
 export interface ConsistencySignals {
+  hasHistory: boolean;
   activeDays: Set<string>; // YYYY-MM-DD in user timezone
   gapDays: number;
   active7: number;
@@ -130,4 +131,13 @@ export interface CoreResultRecord {
   solved: boolean;
   pEstimated: number;
   completedAt: number;
+  elapsedSeconds?: number;
+  feedback?: 'too_easy' | 'too_hard' | 'skip';
+}
+
+export interface QuestFeedbackRecord {
+  key: string;
+  tags: string[];
+  feedback: 'too_easy' | 'too_hard' | 'skip';
+  createdAt: number;
 }

@@ -12,6 +12,12 @@ import {
   loadVerifiedSession,
   type VerifiedSession,
 } from './auth/verification';
+import { buildRevisitQueue } from './domain/analytics';
+import {
+  buildFoundationsLadder,
+  generateBeginnerPlan,
+  isBeginnerMode,
+} from './domain/foundations';
 import { classTitleForLevel, replayHistory } from './domain/melo';
 import {
   buildCatalog,
@@ -21,9 +27,11 @@ import {
 } from './domain/normalize';
 import {
   buildUpsolveQueue,
+  collectMissedCoreResults,
   computeAdaptivePCore,
   generateDailyPlan,
 } from './domain/recommender';
+import type { QuestFeedbackRecord, QuestSlot } from './domain/types';
 import { useAppStore } from './store/useAppStore';
 import {
   FlameSprite,
@@ -36,17 +44,29 @@ import {
 } from './ui/pixel';
 import { DashboardPage } from './ui/pages/DashboardPage';
 import { HomeQuestPage } from './ui/pages/HomeQuestPage';
+import { PracticePage } from './ui/pages/PracticePage';
 import { RecapPage } from './ui/pages/RecapPage';
 import { SettingsPage } from './ui/pages/SettingsPage';
 import { UpsolvePage } from './ui/pages/UpsolvePage';
 
-type TabId = 'quests' | 'dashboard' | 'upsolve' | 'recap' | 'settings';
+type TabId = 'quests' | 'practice' | 'dashboard' | 'upsolve' | 'recap' | 'settings';
 
 const AuthenticatedApp: React.FC<{
   session: VerifiedSession;
   onLogout: () => void;
 }> = ({ session, onLogout }) => {
   const [activeTab, setActiveTab] = useState<TabId>('quests');
+  const [practiceRating, setPracticeRating] = useState<number | null>(null);
+  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 60000) * 60);
+
+  // Tick once per minute so skill model does not replay on every render
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setNowSec(Math.floor(Date.now() / 60000) * 60);
+    }, 60_000);
+    return () => window.clearInterval(id);
+  }, []);
+
   const {
     state,
     updateState,
@@ -55,7 +75,18 @@ const AuthenticatedApp: React.FC<{
     recordCoreCompletion,
     toggleManualComplete,
     resetDailyPlan,
-  } = useAppStore(session.handle);
+    recordSpeed,
+    recordQuestFeedback,
+    addToDailyQuests,
+    replaceSkippedSlot,
+    importStateJson,
+  } = (() => {
+    const store = useAppStore(session.handle);
+    return {
+      ...store,
+      addToDailyQuests: store.addToDailyPlan,
+    };
+  })();
 
   const problemsetQ = useProblemset();
   const contestsQ = useContests();
@@ -87,7 +118,6 @@ const AuthenticatedApp: React.FC<{
     userInfoQ.data?.lastSyncedAt ||
     problemsetQ.data?.lastSyncedAt;
 
-  const nowSec = Math.floor(Date.now() / 1000);
   const todayStr = formatDateInTz(nowSec, state.settings.timeZone);
 
   const catalog = useMemo(() => {
@@ -98,6 +128,14 @@ const AuthenticatedApp: React.FC<{
       contestsQ.data.data
     );
   }, [problemsetQ.data, contestsQ.data]);
+
+  const contestNames = useMemo(() => {
+    const m = new Map<number, string>();
+    for (const c of contestsQ.data?.data ?? []) {
+      m.set(c.id, c.name);
+    }
+    return m;
+  }, [contestsQ.data]);
 
   const popZByKey = useMemo(
     () => new Map(catalog.map((c) => [c.key, c.popZ])),
@@ -115,17 +153,45 @@ const AuthenticatedApp: React.FC<{
   );
 
   const comebackBoostN =
-    consistency.gapDays >= 7 || state.comebackDaysRemaining > 0 ? 10 : 0;
+    consistency.hasHistory &&
+    (consistency.gapDays >= 7 || state.comebackDaysRemaining > 0)
+      ? 10
+      : 0;
 
   const contestRating = userInfoQ.data?.data.rating;
+
+  const speedByKeyMap = useMemo(
+    () => new Map(Object.entries(state.speedByKey).map(([k, v]) => [k, Number(v)])),
+    [state.speedByKey]
+  );
 
   const model = useMemo(
     () =>
       replayHistory(history.outcomes, contestRating, nowSec, undefined, {
         popZByKey,
         comebackBoostRecentN: comebackBoostN,
+        speedByKey: speedByKeyMap,
+        feedbackRecords: state.feedbackRecords,
       }),
-    [history.outcomes, contestRating, nowSec, popZByKey, comebackBoostN]
+    [
+      history.outcomes,
+      contestRating,
+      nowSec,
+      popZByKey,
+      comebackBoostN,
+      speedByKeyMap,
+      state.feedbackRecords,
+    ]
+  );
+
+  const beginnerMode = useMemo(
+    () => isBeginnerMode(history.solved, model),
+    [history.solved, model]
+  );
+
+  const foundationsLadder = useMemo(
+    () => buildFoundationsLadder(catalog, history.solved),
+    [catalog, history.solved]
   );
 
   const upsolveItems = useMemo(() => {
@@ -133,40 +199,72 @@ const AuthenticatedApp: React.FC<{
     return buildUpsolveQueue(changes, catalog, history.solved, model);
   }, [userRatingQ.data, catalog, history.solved, model]);
 
+  const revisitItems = useMemo(
+    () => buildRevisitQueue(history.outcomes, nowSec),
+    [history.outcomes, nowSec]
+  );
+
   // Generate today's plan once data is ready and no plan exists for todayStr
   useEffect(() => {
     if (catalog.length === 0 || isLoading) return;
     if (state.dailyPlan && state.dailyPlan.dateStr === todayStr) return;
 
+    // Record yesterday's unsolved core quests as misses so adaptive P* doesn't ratchet down
+    const misses = collectMissedCoreResults(
+      state.dailyPlan,
+      todayStr,
+      history.solved,
+      state.manualCompletedKeys,
+      state.recentCoreResults
+    );
+    const updatedResults =
+      misses.length > 0
+        ? [...state.recentCoreResults, ...misses].slice(-30)
+        : state.recentCoreResults;
+
     const recentKeys = new Set(state.suggestedHistory.map((h) => h.key));
     const seed = Math.abs(
       todayStr.split('').reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) | 0, 7)
     );
-    const adaptiveP = computeAdaptivePCore(
-      state.recentCoreResults,
-      state.pCoreBase
-    );
+    const adaptiveP = computeAdaptivePCore(updatedResults, state.pCoreBase);
     const comebackDays =
-      consistency.gapDays >= 7 && state.comebackDaysRemaining === 0
+      consistency.hasHistory &&
+      consistency.gapDays >= 7 &&
+      state.comebackDaysRemaining === 0
         ? 3
         : state.comebackDaysRemaining;
 
-    const plan = generateDailyPlan({
-      dateStr: todayStr,
-      seed,
-      catalog,
-      solved: history.solved,
-      recentlySuggestedKeys: recentKeys,
-      model,
-      consistency,
-      settings: state.settings,
-      pCoreBase: adaptiveP,
-      comebackDaysRemaining: comebackDays,
-    });
+    const plan = beginnerMode
+      ? generateBeginnerPlan({
+          dateStr: todayStr,
+          seed,
+          catalog,
+          solved: history.solved,
+          recentlySuggestedKeys: recentKeys,
+          model,
+          settings: state.settings,
+        })
+      : generateDailyPlan({
+          dateStr: todayStr,
+          seed,
+          catalog,
+          solved: history.solved,
+          recentlySuggestedKeys: recentKeys,
+          model,
+          consistency,
+          settings: state.settings,
+          pCoreBase: adaptiveP,
+          comebackDaysRemaining: comebackDays,
+        });
 
-    if (comebackDays !== state.comebackDaysRemaining || adaptiveP !== state.pCoreBase) {
+    if (
+      misses.length > 0 ||
+      comebackDays !== state.comebackDaysRemaining ||
+      adaptiveP !== state.pCoreBase
+    ) {
       updateState((prev) => ({
         ...prev,
+        recentCoreResults: updatedResults,
         pCoreBase: adaptiveP,
         comebackDaysRemaining: comebackDays,
       }));
@@ -179,12 +277,14 @@ const AuthenticatedApp: React.FC<{
     state.dailyPlan,
     state.suggestedHistory,
     state.recentCoreResults,
+    state.manualCompletedKeys,
     state.pCoreBase,
     state.comebackDaysRemaining,
     state.settings,
     history.solved,
     model,
     consistency,
+    beginnerMode,
     savePlan,
     updateState,
   ]);
@@ -206,6 +306,7 @@ const AuthenticatedApp: React.FC<{
             solved: true,
             pEstimated: slot.pEstimated,
             completedAt: Date.now(),
+            elapsedSeconds: state.speedByKey[slot.problem.key],
           });
           playQuestCompleteSound(state.settings.soundEnabled);
           if (state.comebackDaysRemaining > 0) {
@@ -221,6 +322,7 @@ const AuthenticatedApp: React.FC<{
     history.solved,
     state.dailyPlan,
     state.recentCoreResults,
+    state.speedByKey,
     state.settings.soundEnabled,
     state.comebackDaysRemaining,
     todayStr,
@@ -239,7 +341,7 @@ const AuthenticatedApp: React.FC<{
       if (hour >= state.settings.reminderHour && !solvedToday) {
         const notifiedKey = `cf_quest_notified_${todayStr}`;
         if (!localStorage.getItem(notifiedKey)) {
-          new Notification('CF Quest Reminder', {
+          new Notification('CP Quest Reminder', {
             body: `Your daily quest is waiting, ${session.handle}! Complete 1 core problem to keep your streak.`,
           });
           localStorage.setItem(notifiedKey, '1');
@@ -262,24 +364,99 @@ const AuthenticatedApp: React.FC<{
     }
     const recentKeys = new Set(state.suggestedHistory.map((h) => h.key));
     const newSeed = Math.floor(Date.now() / 1000);
-    const nextPlan = generateDailyPlan({
-      dateStr: todayStr,
-      seed: newSeed,
-      catalog,
-      solved: history.solved,
-      recentlySuggestedKeys: recentKeys,
-      model,
-      consistency,
-      settings: state.settings,
-      pCoreBase: state.pCoreBase,
-      comebackDaysRemaining: state.comebackDaysRemaining,
-    });
+    const nextPlan = beginnerMode
+      ? generateBeginnerPlan({
+          dateStr: todayStr,
+          seed: newSeed,
+          catalog,
+          solved: history.solved,
+          recentlySuggestedKeys: recentKeys,
+          model,
+          settings: state.settings,
+        })
+      : generateDailyPlan({
+          dateStr: todayStr,
+          seed: newSeed,
+          catalog,
+          solved: history.solved,
+          recentlySuggestedKeys: recentKeys,
+          model,
+          consistency,
+          settings: state.settings,
+          pCoreBase: state.pCoreBase,
+          comebackDaysRemaining: state.comebackDaysRemaining,
+        });
     nextPlan.rerollsUsed = 1;
     savePlan(nextPlan);
   };
 
+  const handleToggleManual = (key: string, elapsedSeconds?: number) => {
+    const wasDone = state.manualCompletedKeys.includes(key);
+    toggleManualComplete(key);
+    if (!wasDone && state.dailyPlan) {
+      const slot = state.dailyPlan.slots.find((s) => s.problem.key === key);
+      if (slot && slot.slotType === 'core') {
+        recordCoreCompletion({
+          dateStr: todayStr,
+          key,
+          solved: true,
+          pEstimated: slot.pEstimated,
+          completedAt: Date.now(),
+          elapsedSeconds,
+        });
+      }
+    }
+  };
+
+  const handleQuestFeedback = (
+    slot: QuestSlot,
+    feedback: QuestFeedbackRecord['feedback']
+  ) => {
+    recordQuestFeedback({
+      key: slot.problem.key,
+      tags: slot.problem.tags,
+      feedback,
+      createdAt: Date.now(),
+    });
+
+    if (feedback === 'skip' && state.dailyPlan) {
+      const recentKeys = new Set([
+        ...state.suggestedHistory.map((h) => h.key),
+        ...state.dailyPlan.slots.map((s) => s.problem.key),
+      ]);
+      const altPlan = generateDailyPlan({
+        dateStr: todayStr,
+        seed: Math.floor(Date.now() / 1000) + 17,
+        catalog,
+        solved: history.solved,
+        recentlySuggestedKeys: recentKeys,
+        model,
+        consistency,
+        settings: { ...state.settings, dailyCountOverride: 1 },
+        pCoreBase: state.pCoreBase,
+        comebackDaysRemaining: state.comebackDaysRemaining,
+      });
+      const replacement = altPlan.slots[0] ?? null;
+      if (replacement) {
+        replacement.slotType = slot.slotType;
+      }
+      replaceSkippedSlot(slot.problem.key, replacement);
+    }
+  };
+
+  const recentKeysSet = useMemo(
+    () => new Set(state.suggestedHistory.map((h) => h.key)),
+    [state.suggestedHistory]
+  );
+
+  const dailyQuestKeys = useMemo(
+    () => new Set((state.dailyPlan?.slots ?? []).map((s) => s.problem.key)),
+    [state.dailyPlan]
+  );
+
   const tabs: PixelTabItem<TabId>[] = [
     { id: 'quests', label: 'Quests', badge: state.dailyPlan?.slots.length ?? 0 },
+    { id: 'practice', label: 'Practice' },
     { id: 'dashboard', label: 'Dashboard' },
     { id: 'upsolve', label: 'Upsolve', badge: upsolveItems.length },
     { id: 'recap', label: 'Recap' },
@@ -299,13 +476,13 @@ const AuthenticatedApp: React.FC<{
             <div>
               <div className="flex items-center gap-2">
                 <span className="font-pixel-heading text-sm text-[#5dff8f]">
-                  CF QUEST
+                  CP QUEST
                 </span>
                 <PixelBadge tone="amber">
                   Lvl {model.displayLevel} • {classInfo.title}
                 </PixelBadge>
               </div>
-              <div className="mt-0.5 text-[11px] text-[#9398b8]">
+              <div className="mt-0.5 text-[11px] text-[#a8aed0]">
                 {session.handle} • {history.solved.size} solved
                 {isStale && lastSyncedAt
                   ? ` • Cached (${new Date(lastSyncedAt).toLocaleTimeString()})`
@@ -353,15 +530,38 @@ const AuthenticatedApp: React.FC<{
                 plan={state.dailyPlan}
                 solved={history.solved}
                 manualCompletedKeys={state.manualCompletedKeys}
-                onToggleManual={toggleManualComplete}
+                onToggleManual={handleToggleManual}
                 onReroll={handleReroll}
+                onQuestFeedback={handleQuestFeedback}
+                onRecordSpeed={recordSpeed}
                 consistency={consistency}
                 soundEnabled={state.settings.soundEnabled}
                 contestPrepMode={state.settings.contestPrepMode}
+                beginnerMode={beginnerMode}
+                foundationsLadder={foundationsLadder}
                 catalog={catalog}
                 model={model}
-                onRefreshSync={() => submissionsQ.refetch()}
+                onRefreshSync={() => {
+                  submissionsQ.refetch();
+                  userInfoQ.refetch();
+                }}
                 isSyncing={submissionsQ.isFetching}
+              />
+            )}
+
+            {activeTab === 'practice' && (
+              <PracticePage
+                catalog={catalog}
+                contestNames={contestNames}
+                solved={history.solved}
+                attempted={history.attempted}
+                recentlySuggestedKeys={recentKeysSet}
+                model={model}
+                initialRating={practiceRating}
+                onAddToDailyQuests={(slot) => {
+                  addToDailyQuests(slot);
+                }}
+                dailyQuestKeys={dailyQuestKeys}
               />
             )}
 
@@ -371,14 +571,27 @@ const AuthenticatedApp: React.FC<{
                 contestRating={contestRating}
                 model={model}
                 solved={history.solved}
+                attempted={history.attempted}
                 outcomes={history.outcomes}
                 catalog={catalog}
+                contestNames={contestNames}
                 consistency={consistency}
                 timeZone={state.settings.timeZone}
+                onPracticeRating={(rating) => {
+                  setPracticeRating(rating);
+                  setActiveTab('practice');
+                }}
               />
             )}
 
-            {activeTab === 'upsolve' && <UpsolvePage items={upsolveItems} />}
+            {activeTab === 'upsolve' && (
+              <UpsolvePage
+                items={upsolveItems}
+                revisitItems={revisitItems}
+                onAddToDailyQuests={addToDailyQuests}
+                dailyQuestKeys={dailyQuestKeys}
+              />
+            )}
 
             {activeTab === 'recap' && (
               <RecapPage
@@ -398,6 +611,8 @@ const AuthenticatedApp: React.FC<{
                   resetDailyPlan();
                   setActiveTab('quests');
                 }}
+                onExportData={() => JSON.stringify(state, null, 2)}
+                onImportData={importStateJson}
                 onLogout={onLogout}
               />
             )}

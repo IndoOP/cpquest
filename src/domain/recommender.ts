@@ -47,18 +47,73 @@ export function computeAdaptivePCore(
   return clamp(next, 0.55, 0.8);
 }
 
-const CONTEST_PREP_FOCUS_TAGS: Record<UserSettings['targetDivision'], Set<string>> = {
-  div3: new Set(['implementation', 'math', 'greedy', 'sortings', 'constructive algorithms']),
-  div2: new Set([
-    'implementation',
-    'math',
-    'greedy',
-    'constructive algorithms',
-    'binary search',
-    'dp',
-  ]),
-  div1: new Set(['dp', 'data structures', 'graphs', 'greedy', 'constructive algorithms', 'trees']),
-};
+export function computeContestPrepFocusTags(
+  catalog: CatalogProblem[],
+  targetDivision: UserSettings['targetDivision']
+): Set<string> {
+  const [minR, maxR] =
+    targetDivision === 'div3'
+      ? [800, 1200]
+      : targetDivision === 'div2'
+        ? [800, 1500]
+        : [1500, 2200];
+
+  // Take problems from the most recent contests in the catalog
+  const recentThreshold = Math.max(
+    0,
+    catalog.reduce((mx, p) => Math.max(mx, p.contestId), 0) - 120
+  );
+  const tagCounts = new Map<string, number>();
+
+  for (const p of catalog) {
+    if (p.contestId < recentThreshold) continue;
+    if (p.rating < minR || p.rating > maxR) continue;
+    for (const t of p.tags) {
+      tagCounts.set(t, (tagCounts.get(t) ?? 0) + 1);
+    }
+  }
+
+  const sorted = Array.from(tagCounts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 6)
+    .map(([t]) => t);
+
+  if (sorted.length > 0) return new Set(sorted);
+  return new Set(['implementation', 'math', 'greedy', 'constructive algorithms', 'dp']);
+}
+
+export function collectMissedCoreResults(
+  previousPlan: DailyPlan | null,
+  todayStr: string,
+  solved: Map<string, SolvedEntry>,
+  manualCompletedKeys: string[],
+  existingResults: CoreResultRecord[]
+): CoreResultRecord[] {
+  if (!previousPlan || previousPlan.dateStr === todayStr) return [];
+  const manualSet = new Set(manualCompletedKeys);
+  const existingSet = new Set(
+    existingResults.map((r) => `${r.dateStr}:${r.key}`)
+  );
+
+  const misses: CoreResultRecord[] = [];
+  for (const slot of previousPlan.slots) {
+    if (slot.slotType !== 'core') continue;
+    const id = `${previousPlan.dateStr}:${slot.problem.key}`;
+    if (existingSet.has(id)) continue;
+    const isSolved =
+      solved.has(slot.problem.key) || manualSet.has(slot.problem.key);
+    if (!isSolved) {
+      misses.push({
+        dateStr: previousPlan.dateStr,
+        key: slot.problem.key,
+        solved: false,
+        pEstimated: slot.pEstimated,
+        completedAt: Date.now(),
+      });
+    }
+  }
+  return misses;
+}
 
 function buildReason(
   problem: CatalogProblem,
@@ -125,9 +180,12 @@ export function generateDailyPlan(input: PlanInput): DailyPlan {
   const rng = createRng(seed);
   const blacklist = new Set(settings.tagBlacklist);
 
-  // 1. Consistency adjustments
-  const comebackActive = consistency.gapDays >= 7 || comebackDaysRemaining > 0;
-  const patchyActive = !comebackActive && consistency.active7 <= 2;
+  // 1. Consistency adjustments (brand-new users with no history are NOT in comeback mode)
+  const comebackActive =
+    consistency.hasHistory &&
+    (consistency.gapDays >= 7 || comebackDaysRemaining > 0);
+  const patchyActive =
+    consistency.hasHistory && !comebackActive && consistency.active7 <= 2;
 
   const comebackBonus = comebackActive ? 0.1 : 0;
   const patchyBonus = patchyActive ? 0.05 : 0;
@@ -148,6 +206,8 @@ export function generateDailyPlan(input: PlanInput): DailyPlan {
   let count: number;
   if (settings.dailyCountOverride !== null) {
     count = clamp(settings.dailyCountOverride, 1, 3);
+  } else if (!consistency.hasHistory) {
+    count = 2; // Brand-new users start with 2 quests
   } else if (consistency.activeRate < 0.4) {
     count = 1;
   } else if (consistency.activeRate < 0.7) {
@@ -178,7 +238,7 @@ export function generateDailyPlan(input: PlanInput): DailyPlan {
     sampledDelta[tag] = nT < 3 ? Math.min(draw, mean) : draw;
   }
 
-  const focusTags = CONTEST_PREP_FOCUS_TAGS[settings.targetDivision];
+  const focusTags = computeContestPrepFocusTags(catalog, settings.targetDivision);
   const chosenTags = new Set<string>();
   const chosenContests = new Set<number>();
   const chosenKeys = new Set<string>();

@@ -1,13 +1,15 @@
 import React, { useEffect, useState } from 'react';
+import type { FoundationStageProgress } from '../../domain/foundations';
+import { generateMiniContest } from '../../domain/recommender';
 import type {
   CatalogProblem,
   ConsistencySignals,
   DailyPlan,
+  QuestFeedbackRecord,
   QuestSlot,
   SkillModel,
   SolvedEntry,
 } from '../../domain/types';
-import { generateMiniContest } from '../../domain/recommender';
 import {
   FlameSprite,
   PixelBadge,
@@ -21,26 +23,36 @@ interface HomeQuestPageProps {
   plan: DailyPlan;
   solved: Map<string, SolvedEntry>;
   manualCompletedKeys: string[];
-  onToggleManual: (key: string) => void;
+  onToggleManual: (key: string, elapsedSeconds?: number) => void;
   onReroll: () => void;
+  onQuestFeedback: (
+    slot: QuestSlot,
+    feedback: QuestFeedbackRecord['feedback']
+  ) => void;
+  onRecordSpeed: (key: string, elapsedSeconds: number) => void;
   consistency: ConsistencySignals;
   soundEnabled: boolean;
   contestPrepMode: boolean;
+  beginnerMode: boolean;
+  foundationsLadder: FoundationStageProgress[];
   catalog: CatalogProblem[];
   model: SkillModel;
   onRefreshSync: () => void;
   isSyncing: boolean;
 }
 
-const QuestTimer: React.FC = () => {
+const QuestTimer: React.FC<{
+  seconds: number;
+  onSecondsChange: (s: number) => void;
+  onPauseOrReset?: (s: number) => void;
+}> = ({ seconds, onSecondsChange, onPauseOrReset }) => {
   const [running, setRunning] = useState(false);
-  const [seconds, setSeconds] = useState(0);
 
   useEffect(() => {
     if (!running) return;
-    const id = window.setInterval(() => setSeconds((s) => s + 1), 1000);
+    const id = window.setInterval(() => onSecondsChange(seconds + 1), 1000);
     return () => window.clearInterval(id);
-  }, [running]);
+  }, [running, seconds, onSecondsChange]);
 
   const mm = String(Math.floor(seconds / 60)).padStart(2, '0');
   const ss = String(seconds % 60).padStart(2, '0');
@@ -52,7 +64,10 @@ const QuestTimer: React.FC = () => {
       </span>
       <button
         type="button"
-        onClick={() => setRunning((r) => !r)}
+        onClick={() => {
+          if (running && seconds > 0) onPauseOrReset?.(seconds);
+          setRunning((r) => !r);
+        }}
         className="border border-[#2e3354] bg-[#222640] px-2 py-0.5 text-[10px] text-[#e8e6f0] hover:border-[#4cc9f0]"
       >
         {running ? 'Pause' : 'Timer'}
@@ -62,9 +77,9 @@ const QuestTimer: React.FC = () => {
           type="button"
           onClick={() => {
             setRunning(false);
-            setSeconds(0);
+            onSecondsChange(0);
           }}
-          className="border border-[#2e3354] bg-[#171a2b] px-1.5 py-0.5 text-[10px] text-[#9398b8]"
+          className="border border-[#2e3354] bg-[#171a2b] px-1.5 py-0.5 text-[10px] text-[#a8aed0]"
         >
           ↺
         </button>
@@ -79,15 +94,21 @@ export const HomeQuestPage: React.FC<HomeQuestPageProps> = ({
   manualCompletedKeys,
   onToggleManual,
   onReroll,
+  onQuestFeedback,
+  onRecordSpeed,
   consistency,
   soundEnabled,
   contestPrepMode,
+  beginnerMode,
+  foundationsLadder,
   catalog,
   model,
   onRefreshSync,
   isSyncing,
 }) => {
   const [revealedTags, setRevealedTags] = useState<Record<string, boolean>>({});
+  const [timers, setTimers] = useState<Record<string, number>>({});
+  const [feedbackGiven, setFeedbackGiven] = useState<Record<string, string>>({});
   const [miniContest, setMiniContest] = useState<QuestSlot[] | null>(null);
   const [miniSecondsLeft, setMiniSecondsLeft] = useState(90 * 60);
   const [miniRunning, setMiniRunning] = useState(false);
@@ -112,10 +133,12 @@ export const HomeQuestPage: React.FC<HomeQuestPageProps> = ({
 
   const handleToggleCheck = (key: string) => {
     const currentlySolved = isSlotSolved(key);
+    const elapsed = timers[key] ?? 0;
     if (!currentlySolved) {
       playQuestCompleteSound(soundEnabled);
+      if (elapsed > 0) onRecordSpeed(key, elapsed);
     }
-    onToggleManual(key);
+    onToggleManual(key, elapsed);
   };
 
   const startMiniContest = () => {
@@ -128,8 +151,58 @@ export const HomeQuestPage: React.FC<HomeQuestPageProps> = ({
   const miniMm = String(Math.floor(miniSecondsLeft / 60)).padStart(2, '0');
   const miniSs = String(miniSecondsLeft % 60).padStart(2, '0');
 
+  const activeStage =
+    foundationsLadder.find((s) => s.unlocked && !s.completed) ??
+    foundationsLadder[foundationsLadder.length - 1];
+
   return (
     <div className="space-y-5">
+      {beginnerMode && activeStage && (
+        <PixelCard title="FOUNDATIONS LADDER (BEGINNER MODE)" accent="green">
+          <div className="space-y-3">
+            <p className="text-xs text-[#e8e6f0]">
+              Building your fundamentals ({solved.size}/40 solves toward full
+              adaptive mode). Tags stay visible with quick explanations.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {foundationsLadder.map((st) => (
+                <PixelBadge
+                  key={st.stage.id}
+                  tone={
+                    st.completed
+                      ? 'green'
+                      : st.unlocked
+                        ? 'amber'
+                        : 'neutral'
+                  }
+                >
+                  {st.completed ? '✓ ' : st.unlocked ? '▶ ' : '🔒 '}
+                  {st.stage.tag} ({st.solvedCount}/{st.problems.length})
+                </PixelBadge>
+              ))}
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-2 border-[#2e3354] bg-[#0d0f1a] p-2.5 text-xs">
+              <div>
+                <span className="font-bold text-[#5dff8f]">
+                  {activeStage.stage.title}:
+                </span>{' '}
+                <span className="text-[#a8aed0]">
+                  {activeStage.stage.explanation}
+                </span>
+              </div>
+              <a
+                href={activeStage.stage.tutorialUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="text-[#4cc9f0] hover:underline"
+              >
+                Tutorial ↗
+              </a>
+            </div>
+          </div>
+        </PixelCard>
+      )}
+
       {plan.comebackActive && (
         <div className="pixel-box pixel-box-amber p-3 text-xs text-[#ffc857]">
           <strong className="font-pixel-heading text-[10px]">
@@ -187,7 +260,7 @@ export const HomeQuestPage: React.FC<HomeQuestPageProps> = ({
           </div>
         }
       >
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[#9398b8]">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[#a8aed0]">
           <span>
             Complete 1 Core quest for a minimum viable day. Auto-verifies from
             Codeforces submissions.
@@ -199,7 +272,7 @@ export const HomeQuestPage: React.FC<HomeQuestPageProps> = ({
         </div>
 
         {plan.slots.length === 0 ? (
-          <p className="py-6 text-center text-sm text-[#9398b8]">
+          <p className="py-6 text-center text-sm text-[#a8aed0]">
             No matching quests found. Try clearing some tag blacklists in
             Settings.
           </p>
@@ -209,8 +282,9 @@ export const HomeQuestPage: React.FC<HomeQuestPageProps> = ({
               const p = slot.problem;
               const done = isSlotSolved(p.key);
               const cfVerified = solved.has(p.key);
-              const tagsShown = Boolean(revealedTags[p.key]);
+              const tagsShown = beginnerMode || Boolean(revealedTags[p.key]);
               const url = `https://codeforces.com/problemset/problem/${p.contestId}/${p.index}`;
+              const fb = feedbackGiven[p.key];
 
               return (
                 <div
@@ -255,14 +329,20 @@ export const HomeQuestPage: React.FC<HomeQuestPageProps> = ({
                           {p.contestId}
                           {p.index}. {p.name} ↗
                         </a>
-                        <p className="mt-1 text-xs text-[#9398b8]">
+                        <p className="mt-1 text-xs text-[#a8aed0]">
                           {slot.reason}
                         </p>
                       </div>
                     </div>
 
                     <div className="hidden sm:block">
-                      <QuestTimer />
+                      <QuestTimer
+                        seconds={timers[p.key] ?? 0}
+                        onSecondsChange={(s) =>
+                          setTimers((prev) => ({ ...prev, [p.key]: s }))
+                        }
+                        onPauseOrReset={(s) => onRecordSpeed(p.key, s)}
+                      />
                     </div>
                   </div>
 
@@ -276,7 +356,7 @@ export const HomeQuestPage: React.FC<HomeQuestPageProps> = ({
                             </PixelBadge>
                           ))
                         ) : (
-                          <span className="text-[11px] text-[#9398b8]">
+                          <span className="text-[11px] text-[#a8aed0]">
                             No tags
                           </span>
                         )
@@ -284,14 +364,66 @@ export const HomeQuestPage: React.FC<HomeQuestPageProps> = ({
                         <button
                           type="button"
                           onClick={() => toggleReveal(p.key)}
-                          className="border border-[#2e3354] bg-[#171a2b] px-2 py-0.5 text-[11px] text-[#9398b8] hover:border-[#4cc9f0] hover:text-[#4cc9f0]"
+                          className="border border-[#2e3354] bg-[#171a2b] px-2 py-0.5 text-[11px] text-[#a8aed0] hover:border-[#4cc9f0] hover:text-[#4cc9f0]"
                         >
                           [Reveal {p.tags.length} tags]
                         </button>
                       )}
                     </div>
-                    <div className="sm:hidden">
-                      <QuestTimer />
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {fb ? (
+                        <span className="text-[11px] text-[#5dff8f]">
+                          Feedback: {fb.replace('_', ' ')}
+                        </span>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setFeedbackGiven((prev) => ({
+                                ...prev,
+                                [p.key]: 'too_easy',
+                              }));
+                              onQuestFeedback(slot, 'too_easy');
+                            }}
+                            className="border border-[#2e3354] bg-[#171a2b] px-2 py-0.5 text-[10px] text-[#5dff8f] hover:border-[#5dff8f]"
+                          >
+                            Too Easy
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setFeedbackGiven((prev) => ({
+                                ...prev,
+                                [p.key]: 'too_hard',
+                              }));
+                              onQuestFeedback(slot, 'too_hard');
+                            }}
+                            className="border border-[#2e3354] bg-[#171a2b] px-2 py-0.5 text-[10px] text-[#ff5d73] hover:border-[#ff5d73]"
+                          >
+                            Too Hard
+                          </button>
+                          {!done && (
+                            <button
+                              type="button"
+                              onClick={() => onQuestFeedback(slot, 'skip')}
+                              className="border border-[#2e3354] bg-[#171a2b] px-2 py-0.5 text-[10px] text-[#a8aed0] hover:border-[#ffc857] hover:text-[#ffc857]"
+                            >
+                              Skip
+                            </button>
+                          )}
+                        </>
+                      )}
+                      <div className="sm:hidden">
+                        <QuestTimer
+                          seconds={timers[p.key] ?? 0}
+                          onSecondsChange={(s) =>
+                            setTimers((prev) => ({ ...prev, [p.key]: s }))
+                          }
+                          onPauseOrReset={(s) => onRecordSpeed(p.key, s)}
+                        />
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -319,9 +451,9 @@ export const HomeQuestPage: React.FC<HomeQuestPageProps> = ({
           }
         >
           {!miniContest ? (
-            <p className="text-xs text-[#9398b8]">
+            <p className="text-xs text-[#a8aed0]">
               Contest-prep mode is active. Launch a timed 3-problem simulated
-              round tuned to your M-Elo level.
+              round tuned to your skill level.
             </p>
           ) : (
             <div className="space-y-2">
@@ -347,7 +479,7 @@ export const HomeQuestPage: React.FC<HomeQuestPageProps> = ({
                         {p.contestId}
                         {p.index} — {p.name}
                       </a>
-                      <span className="ml-2 text-[11px] text-[#9398b8]">
+                      <span className="ml-2 text-[11px] text-[#a8aed0]">
                         ({p.rating}, ~{Math.round(slot.pEstimated * 100)}%)
                       </span>
                     </div>

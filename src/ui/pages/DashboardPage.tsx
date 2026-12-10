@@ -1,5 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
+  buildAttemptedHistogram,
+  buildDiv2Readiness,
   buildRatingHistogram,
   buildTagMastery,
 } from '../../domain/analytics';
@@ -27,10 +29,13 @@ interface DashboardPageProps {
   contestRating?: number;
   model: SkillModel;
   solved: Map<string, SolvedEntry>;
+  attempted: Set<string>;
   outcomes: ProblemOutcome[];
   catalog: CatalogProblem[];
+  contestNames: Map<number, string>;
   consistency: ConsistencySignals;
   timeZone: string;
+  onPracticeRating: (rating: number) => void;
 }
 
 export const DashboardPage: React.FC<DashboardPageProps> = ({
@@ -38,20 +43,35 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   contestRating,
   model,
   solved,
+  attempted,
   outcomes,
   catalog,
+  contestNames,
   consistency,
   timeZone,
+  onPracticeRating,
 }) => {
   const [backtestReport, setBacktestReport] = useState<BacktestReport | null>(
     null
   );
+  const [bucketSize, setBucketSize] = useState<100 | 200>(200);
+  const [histMode, setHistMode] = useState<'solved' | 'attempted'>('solved');
 
   const classInfo = classTitleForLevel(model.displayLevel);
-  const histogram = useMemo(() => buildRatingHistogram(solved, 200), [solved]);
+  const histogram = useMemo(
+    () =>
+      histMode === 'solved'
+        ? buildRatingHistogram(solved, bucketSize)
+        : buildAttemptedHistogram(attempted, catalog, bucketSize),
+    [histMode, solved, attempted, catalog, bucketSize]
+  );
   const tagMastery = useMemo(
     () => buildTagMastery(model, solved),
     [model, solved]
+  );
+  const div2Readiness = useMemo(
+    () => buildDiv2Readiness(catalog, contestNames, model),
+    [catalog, contestNames, model]
   );
 
   const hardestSolved = useMemo(() => {
@@ -67,7 +87,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
   const handleRunBacktest = () => {
     const popZByKey = new Map(catalog.map((c) => [c.key, c.popZ]));
-    const nowSec = Math.floor(Date.now() / 1000);
+    const nowSec = Math.floor(Date.now() / 60000) * 60;
     const report = runBacktest(outcomes, contestRating, nowSec, undefined, popZByKey);
     setBacktestReport(report);
   };
@@ -86,13 +106,13 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             </div>
             <div className="grid grid-cols-2 gap-2 border-2 border-[#2e3354] bg-[#0d0f1a] p-2.5 text-xs">
               <div>
-                <div className="text-[#9398b8]">M-Elo Level</div>
+                <div className="text-[#a8aed0]">Skill level</div>
                 <div className="font-pixel-heading text-base text-[#5dff8f]">
                   {model.displayLevel}
                 </div>
               </div>
               <div>
-                <div className="text-[#9398b8]">CF Rating</div>
+                <div className="text-[#a8aed0]">CF Rating</div>
                 <div className="font-pixel-heading text-base text-[#4cc9f0]">
                   {contestRating ?? 'Unrated'}
                 </div>
@@ -116,30 +136,30 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   <div className="font-pixel-heading text-base text-[#ffc857]">
                     {consistency.currentStreak}d
                   </div>
-                  <div className="text-[11px] text-[#9398b8]">Current Streak</div>
+                  <div className="text-[11px] text-[#a8aed0]">Current Streak</div>
                 </div>
               </div>
               <div className="text-right">
                 <div className="font-pixel-heading text-sm text-[#e8e6f0]">
                   {consistency.longestStreak}d
                 </div>
-                <div className="text-[11px] text-[#9398b8]">Longest</div>
+                <div className="text-[11px] text-[#a8aed0]">Longest</div>
               </div>
             </div>
             <div className="grid grid-cols-3 gap-2 border-2 border-[#2e3354] bg-[#0d0f1a] p-2 text-center text-xs">
               <div>
                 <div className="text-[#e8e6f0]">{consistency.active7}/7</div>
-                <div className="text-[10px] text-[#9398b8]">7d</div>
+                <div className="text-[10px] text-[#a8aed0]">7d</div>
               </div>
               <div>
                 <div className="text-[#e8e6f0]">{consistency.active28}/28</div>
-                <div className="text-[10px] text-[#9398b8]">28d</div>
+                <div className="text-[10px] text-[#a8aed0]">28d</div>
               </div>
               <div>
                 <div className="text-[#e8e6f0]">
-                  {consistency.gapDays === 999 ? '—' : `${consistency.gapDays}d`}
+                  {consistency.hasHistory ? `${consistency.gapDays}d` : '—'}
                 </div>
-                <div className="text-[10px] text-[#9398b8]">Gap</div>
+                <div className="text-[10px] text-[#a8aed0]">Gap</div>
               </div>
             </div>
           </div>
@@ -150,7 +170,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             <div className="flex items-start gap-3">
               <TrophySprite size={28} />
               <div>
-                <div className="text-[11px] text-[#9398b8]">Hardest Cleared</div>
+                <div className="text-[11px] text-[#a8aed0]">Hardest Cleared</div>
                 {hardestSolved ? (
                   <a
                     href={`https://codeforces.com/problemset/problem/${hardestSolved.contestId}/${hardestSolved.index}`}
@@ -162,21 +182,87 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     {hardestSolved.index} {hardestSolved.name} ↗
                   </a>
                 ) : (
-                  <div className="text-xs text-[#9398b8]">None yet</div>
+                  <div className="text-xs text-[#a8aed0]">None yet</div>
                 )}
               </div>
             </div>
-            <div className="text-xs text-[#9398b8]">
+            <div className="text-xs text-[#a8aed0]">
               Outcomes modeled: <span className="text-[#e8e6f0]">{model.nG}</span>
             </div>
           </div>
         </PixelCard>
       </div>
 
+      {/* Div. 2 Contest Readiness */}
+      {div2Readiness.length > 0 && (
+        <PixelCard title="DIV. 2 CONTEST READINESS" accent="cyan">
+          <p className="mb-3 text-xs text-[#a8aed0]">
+            Estimated solve chance for each Div. 2 slot based on recent contests
+            and your per-tag skill level.
+          </p>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+            {div2Readiness.map((slot) => {
+              const tone =
+                slot.verdict === 'Likely'
+                  ? 'green'
+                  : slot.verdict === 'Toss-up'
+                    ? 'amber'
+                    : 'red';
+              return (
+                <div
+                  key={slot.letter}
+                  className="border-2 border-[#2e3354] bg-[#0d0f1a] p-2.5 text-center"
+                >
+                  <div className="font-pixel-heading text-xs text-[#e8e6f0]">
+                    Div2 {slot.letter}
+                  </div>
+                  <div className="mt-1 text-[11px] text-[#a8aed0]">
+                    ~{slot.avgRating}
+                  </div>
+                  <div className="my-1 font-pixel-heading text-sm text-[#4cc9f0]">
+                    {Math.round(slot.pEstimated * 100)}%
+                  </div>
+                  <PixelBadge tone={tone}>{slot.verdict}</PixelBadge>
+                </div>
+              );
+            })}
+          </div>
+        </PixelCard>
+      )}
+
       {/* Charts Row */}
       <div className="grid gap-4 lg:grid-cols-2">
-        <PixelCard title="SOLVED RATING HISTOGRAM">
-          <PixelHistogram buckets={histogram} />
+        <PixelCard
+          title="PROBLEM RATING HISTOGRAM"
+          rightSlot={
+            <div className="flex items-center gap-1.5">
+              <PixelButton
+                size="sm"
+                variant={histMode === 'solved' ? 'primary' : 'ghost'}
+                onClick={() =>
+                  setHistMode((m) => (m === 'solved' ? 'attempted' : 'solved'))
+                }
+              >
+                {histMode === 'solved' ? 'Solved' : 'Attempted'}
+              </PixelButton>
+              <PixelButton
+                size="sm"
+                variant="cyan"
+                onClick={() => setBucketSize((b) => (b === 200 ? 100 : 200))}
+              >
+                {bucketSize}pt
+              </PixelButton>
+            </div>
+          }
+        >
+          <PixelHistogram
+            buckets={histogram}
+            skillLevel={model.displayLevel}
+            onSelectRating={onPracticeRating}
+          />
+          <p className="mt-2 text-[11px] text-[#a8aed0]">
+            Click any bar to open Practice filtered to that rating.
+          </p>
         </PixelCard>
 
         <PixelCard title="STREAK CALENDAR">
@@ -188,7 +274,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       </div>
 
       {/* Tag Mastery */}
-      <PixelCard title="TAG MASTERY (M-ELO OFFSETS)">
+      <PixelCard title="TAG MASTERY (PER-TAG SKILL)">
         <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
           {tagMastery.map((row) => {
             const tone =
@@ -199,6 +285,17 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   : row.status === 'untouched'
                     ? 'neutral'
                     : 'cyan';
+            const symbol =
+              row.status === 'weak'
+                ? '▼'
+                : row.status === 'strong'
+                  ? '▲'
+                  : row.status === 'untouched'
+                    ? '○'
+                    : '●';
+            const label =
+              row.status === 'untouched' ? 'NEW' : row.status.toUpperCase();
+
             return (
               <div
                 key={row.tag}
@@ -208,13 +305,15 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   <div className="truncate font-bold text-[#e8e6f0]">
                     {row.tag}
                   </div>
-                  <div className="text-[11px] text-[#9398b8]">
+                  <div className="text-[11px] text-[#a8aed0]">
                     {row.solvedCount} solved • Lvl {row.tagLevel} (±{row.sigma})
                   </div>
                 </div>
                 <div className="flex shrink-0 flex-col items-end gap-1">
-                  <PixelBadge tone={tone}>{row.status.toUpperCase()}</PixelBadge>
-                  <span className="text-[10px] text-[#9398b8]">
+                  <PixelBadge tone={tone}>
+                    {symbol} {label}
+                  </PixelBadge>
+                  <span className="text-[10px] text-[#a8aed0]">
                     {row.delta >= 0 ? `+${Math.round(row.delta)}` : Math.round(row.delta)}
                   </span>
                 </div>
@@ -234,7 +333,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         }
       >
         {!backtestReport ? (
-          <p className="text-xs text-[#9398b8]">
+          <p className="text-xs text-[#a8aed0]">
             Compare Baseline A (contest rating), Baseline B (global Elo), and
             Full M-Elo on your own history. Also available via CLI:{' '}
             <code className="bg-[#0d0f1a] px-1 text-[#4cc9f0]">
@@ -243,7 +342,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           </p>
         ) : (
           <div className="space-y-3 text-xs">
-            <div className="text-[#9398b8]">
+            <div className="text-[#a8aed0]">
               Evaluated on {backtestReport.totalTestOutcomes} held-out outcomes.
             </div>
             <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
@@ -261,7 +360,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   <div className="mt-1 text-[#5dff8f]">
                     Log-loss: {m.logLoss.toFixed(4)}
                   </div>
-                  <div className="text-[#9398b8]">
+                  <div className="text-[#a8aed0]">
                     Brier: {m.brier.toFixed(4)} (n={m.count})
                   </div>
                 </div>

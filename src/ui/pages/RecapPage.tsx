@@ -52,7 +52,7 @@ export const RecapPage: React.FC<RecapPageProps> = ({
           </div>
 
           <div className="border-2 border-[#2e3354] bg-[#0d0f1a] p-3">
-            <div className="text-[11px] text-[#9398b8]">M-Elo Level</div>
+            <div className="text-[11px] text-[#a8aed0]">Skill level</div>
             <div className="mt-1 font-pixel-heading text-xl text-[#e8e6f0]">
               {recap.levelEstimate}
             </div>

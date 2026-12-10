@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { CFContest, CFProblem, CFProblemStatistics, CFSubmission } from '../../api/types';
+import { buildDiv2Readiness, buildRevisitQueue } from '../analytics';
 import { runBacktest } from '../backtest';
+import {
+  buildFoundationsLadder,
+  generateBeginnerPlan,
+  isBeginnerMode,
+} from '../foundations';
 import {
   computeTagSigma,
   effectiveDifficulty,
@@ -15,6 +21,12 @@ import {
   normalizeSubmissions,
 } from '../normalize';
 import {
+  buildTagLadder,
+  parsePracticeQuery,
+  queryPracticeProblems,
+} from '../practice';
+import {
+  collectMissedCoreResults,
   computeAdaptivePCore,
   generateDailyPlan,
 } from '../recommender';
@@ -309,5 +321,225 @@ describe('Recommender: consistency rules, diversity, and user fixtures', () => {
       expect(report.totalTestOutcomes).toBeGreaterThan(0);
       expect(Number.isFinite(report.fullMElo.logLoss)).toBe(true);
     }
+  });
+});
+
+describe('Phase 0-3 regression & feature tests', () => {
+  function makeRichCatalog() {
+    const problems: CFProblem[] = [];
+    const stats: CFProblemStatistics[] = [];
+    const contests: CFContest[] = [];
+    const contestNames = new Map<number, string>();
+    const tags = ['implementation', 'math', 'brute force', 'strings', 'sortings', 'greedy', 'dp'];
+
+    for (let cid = 2000; cid < 2020; cid++) {
+      const name = `Codeforces Round ${cid} (Div. 2)`;
+      contestNames.set(cid, name);
+      contests.push({
+        id: cid,
+        name,
+        type: 'CF',
+        phase: 'FINISHED',
+        frozen: false,
+        durationSeconds: 7200,
+        startTimeSeconds: 1710000000 + (cid - 2000) * 86400 * 7,
+      });
+      for (let i = 0; i < 6; i++) {
+        const index = String.fromCharCode(65 + i);
+        const rating = 800 + i * 300;
+        const t = tags[(cid + i) % tags.length];
+        problems.push({
+          contestId: cid,
+          index,
+          name: `Problem ${cid}${index}`,
+          type: 'PROGRAMMING',
+          rating,
+          tags: [t],
+        });
+        stats.push({
+          contestId: cid,
+          index,
+          solvedCount: 20000 - i * 3000 - (cid - 2000) * 100,
+        });
+      }
+    }
+    return {
+      catalog: buildCatalog(problems, stats, contests),
+      contestNames,
+    };
+  }
+
+  it('does not trigger comeback mode for brand-new users with no history', () => {
+    const { catalog } = makeRichCatalog();
+    const nowSec = Math.floor(Date.now() / 1000);
+    const model = replayHistory([], undefined, nowSec);
+    const consistency = computeConsistency(new Set(), nowSec, 'UTC');
+
+    expect(consistency.hasHistory).toBe(false);
+    expect(consistency.gapDays).toBe(0);
+
+    const plan = generateDailyPlan({
+      dateStr: '2026-12-10',
+      seed: 1,
+      catalog,
+      solved: new Map(),
+      recentlySuggestedKeys: new Set(),
+      model,
+      consistency,
+      settings: DEFAULT_SETTINGS,
+      pCoreBase: 0.7,
+      comebackDaysRemaining: 0,
+    });
+
+    expect(plan.comebackActive).toBe(false);
+    expect(plan.slots.length).toBe(2);
+  });
+
+  it('records yesterday unsolved core quests as misses so adaptive P* does not ratchet down', () => {
+    const { catalog } = makeRichCatalog();
+    const nowSec = Math.floor(Date.now() / 1000);
+    const model = replayHistory([], 1400, nowSec);
+    const consistency = computeConsistency(new Set(['2026-12-08']), nowSec, 'UTC');
+
+    const yesterdayPlan = generateDailyPlan({
+      dateStr: '2026-12-09',
+      seed: 1,
+      catalog,
+      solved: new Map(),
+      recentlySuggestedKeys: new Set(),
+      model,
+      consistency,
+      settings: { ...DEFAULT_SETTINGS, dailyCountOverride: 3 },
+      pCoreBase: 0.7,
+      comebackDaysRemaining: 0,
+    });
+
+    const misses = collectMissedCoreResults(
+      yesterdayPlan,
+      '2026-12-10',
+      new Map(),
+      [],
+      []
+    );
+    expect(misses.length).toBe(2); // 2 core slots missed
+    expect(misses.every((m) => m.solved === false)).toBe(true);
+
+    // 5 wins + 5 misses = 50% < 55%, so P* should ease UP to 0.75 instead of ratcheting down
+    const wins = Array.from({ length: 5 }, (_, i) => ({
+      dateStr: `2026-12-0${i}`,
+      key: `w-${i}`,
+      solved: true,
+      pEstimated: 0.7,
+      completedAt: i,
+    }));
+    const manyMisses = Array.from({ length: 5 }, (_, i) => ({
+      dateStr: `2026-12-1${i}`,
+      key: `m-${i}`,
+      solved: false,
+      pEstimated: 0.7,
+      completedAt: i,
+    }));
+    expect(computeAdaptivePCore([...wins, ...manyMisses], 0.7)).toBeCloseTo(0.75, 5);
+  });
+
+  it('applies speed signal and quest feedback to M-Elo replayHistory', () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const subs = [makeSub(1, 2000, 'A', 1200, ['dp'], 'OK', nowSec - 100)];
+    const history = normalizeSubmissions(subs, 'UTC');
+
+    const baseModel = replayHistory(history.outcomes, 1200, nowSec);
+    const slowModel = replayHistory(history.outcomes, 1200, nowSec, DEFAULT_MELO_PARAMS, {
+      speedByKey: new Map([['2000-A', 3600]]), // 1h slow solve
+    });
+    const tooEasyModel = replayHistory(history.outcomes, 1200, nowSec, DEFAULT_MELO_PARAMS, {
+      feedbackRecords: [{ key: '2000-A', tags: ['dp'], feedback: 'too_easy', createdAt: nowSec }],
+    });
+
+    expect(slowModel.thetaG).toBeLessThan(baseModel.thetaG);
+    expect(tooEasyModel.delta['dp']).toBeGreaterThan(baseModel.delta['dp']);
+  });
+
+  it('builds Foundations ladder, unlocks stages at 70%, and hands over at 40 solves or level 1100', () => {
+    const { catalog } = makeRichCatalog();
+    const nowSec = Math.floor(Date.now() / 1000);
+    const modelLow = replayHistory([], undefined, nowSec);
+    expect(isBeginnerMode(new Map(), modelLow)).toBe(true);
+
+    const ladder = buildFoundationsLadder(catalog, new Map(), 5);
+    expect(ladder[0].unlocked).toBe(true);
+    expect(ladder[1].unlocked).toBe(false);
+
+    const plan = generateBeginnerPlan({
+      dateStr: '2026-12-10',
+      seed: 1,
+      catalog,
+      solved: new Map(),
+      recentlySuggestedKeys: new Set(),
+      model: modelLow,
+      settings: DEFAULT_SETTINGS,
+    });
+    expect(plan.slots.length).toBe(2);
+
+    const modelHigh = replayHistory([], 1200, nowSec);
+    expect(isBeginnerMode(new Map(), modelHigh)).toBe(false);
+  });
+
+  it('parses Practice free-text queries, filters, sorts, and builds tag ladders', () => {
+    const parsed = parsePracticeQuery('dp 1400-1600');
+    expect(parsed.tags).toEqual(['dp']);
+    expect(parsed.ratingMin).toBe(1400);
+    expect(parsed.ratingMax).toBe(1600);
+
+    const { catalog, contestNames } = makeRichCatalog();
+    const nowSec = Math.floor(Date.now() / 1000);
+    const model = replayHistory([], 1400, nowSec);
+
+    const results = queryPracticeProblems(
+      catalog,
+      contestNames,
+      new Map(),
+      new Set(),
+      new Set(),
+      model,
+      {
+        tags: ['dp'],
+        ratingMin: 800,
+        ratingMax: 2400,
+        status: 'unsolved',
+        hideRecentlySuggested: false,
+        division: 'div2',
+        letter: '',
+        sortBy: 'rating_asc',
+        count: 10,
+      }
+    );
+    expect(results.length).toBeGreaterThan(0);
+    for (let i = 1; i < results.length; i++) {
+      expect(results[i].problem.rating).toBeGreaterThanOrEqual(
+        results[i - 1].problem.rating
+      );
+    }
+
+    const ladder = buildTagLadder(catalog, contestNames, new Map(), model, 'dp', 5);
+    expect(ladder.length).toBeGreaterThan(0);
+  });
+
+  it('computes Div. 2 contest readiness and Revisit queue', () => {
+    const { catalog, contestNames } = makeRichCatalog();
+    const nowSec = Math.floor(Date.now() / 1000);
+    const model = replayHistory([], 1400, nowSec);
+    const readiness = buildDiv2Readiness(catalog, contestNames, model);
+    expect(readiness.length).toBe(6);
+    expect(readiness[0].pEstimated).toBeGreaterThan(readiness[5].pEstimated);
+
+    const oldShakySubs = [
+      makeSub(1, 2000, 'B', 1100, ['math'], 'WRONG_ANSWER', nowSec - 20 * 86400),
+      makeSub(2, 2000, 'B', 1100, ['math'], 'WRONG_ANSWER', nowSec - 20 * 86400 + 30),
+      makeSub(3, 2000, 'B', 1100, ['math'], 'OK', nowSec - 20 * 86400 + 60),
+    ];
+    const hist = normalizeSubmissions(oldShakySubs, 'UTC');
+    const revisit = buildRevisitQueue(hist.outcomes, nowSec, 14);
+    expect(revisit).toHaveLength(1);
+    expect(revisit[0].wrongBeforeAC).toBe(2);
   });
 });

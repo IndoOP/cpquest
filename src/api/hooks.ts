@@ -52,9 +52,9 @@ export function useSubmissions(handle: string | null) {
     queryKey: ['cf', 'submissions', handle?.toLowerCase()],
     queryFn: () => syncSubmissions(handle!),
     enabled: Boolean(handle),
-    staleTime: 2 * 60 * 1000,
-    refetchOnWindowFocus: true,
-    refetchInterval: 3 * 60 * 1000, // auto-verify completion every 3 min while open
+    staleTime: 10 * 1000,
+    refetchOnWindowFocus: 'always',
+    refetchInterval: 45 * 1000, // auto-verify completion every 45s while open
     retry: 1,
   });
 }

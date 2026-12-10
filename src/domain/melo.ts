@@ -3,6 +3,7 @@ import {
   DEFAULT_MELO_PARAMS,
   type MEloParams,
   type ProblemOutcome,
+  type QuestFeedbackRecord,
   type SkillModel,
   type TagStatus,
 } from './types';
@@ -93,10 +94,12 @@ export function replayHistory(
     popZByKey?: Map<string, number>;
     comebackBoostRecentN?: number;
     useTagOffsets?: boolean;
+    speedByKey?: Map<string, number>;
+    feedbackRecords?: QuestFeedbackRecord[];
   }
 ): SkillModel {
   const isRated = contestRating !== undefined && contestRating > 0;
-  let thetaG = isRated ? contestRating : 800;
+  let thetaG = isRated ? contestRating : 700;
   const delta: Record<string, number> = {};
   const nT: Record<string, number> = {};
   const lastTagAttemptAt: Record<string, number> = {};
@@ -112,7 +115,16 @@ export function replayHistory(
     const dEff = effectiveDifficulty(o.rating, popZ, params.gamma);
     const thetaEff = useTags ? thetaG + meanTagOffset(o.tags, delta) : thetaG;
     const p = solveProbability(thetaEff, dEff);
-    const err = o.s - p;
+
+    // Speed signal from in-app quest timer
+    const elapsed = options?.speedByKey?.get(o.key);
+    let effectiveS = o.s;
+    if (elapsed !== undefined && elapsed > 0 && o.s > 0) {
+      if (elapsed > 2700) effectiveS = Math.max(0.4, o.s * 0.9);
+      else if (elapsed <= 600) effectiveS = Math.min(1.0, o.s + 0.05);
+    }
+
+    const err = effectiveS - p;
 
     const kGMult = i >= boostStartIdx && boostRecentN > 0 ? 1.5 : 1.0;
     const kg = kStep(nG, params.kG0, params.kGMin, params.tauG) * kGMult;
@@ -130,6 +142,18 @@ export function replayHistory(
           lastTagAttemptAt[tag] ?? 0,
           o.lastAttemptAt
         );
+      }
+    }
+  }
+
+  // Apply explicit quest feedback nudges ("too_easy" / "too_hard")
+  if (useTags && options?.feedbackRecords) {
+    for (const fb of options.feedbackRecords) {
+      if (fb.feedback === 'skip') continue;
+      const sign = fb.feedback === 'too_easy' ? 1 : -1;
+      thetaG += sign * 8;
+      for (const tag of fb.tags) {
+        delta[tag] = (delta[tag] ?? 0) + sign * 15;
       }
     }
   }

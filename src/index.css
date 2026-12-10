@@ -6,7 +6,7 @@
   --cf-panel-alt: #1e2238;
   --cf-border: #2e3354;
   --cf-text: #e8e6f0;
-  --cf-muted: #9398b8;
+  --cf-muted: #a8aed0;
   --cf-green: #5dff8f;
   --cf-amber: #ffc857;
   --cf-cyan: #4cc9f0;
@@ -17,6 +17,11 @@
 * {
   box-sizing: border-box;
   border-radius: 0 !important;
+}
+
+:focus-visible {
+  outline: 2px solid var(--cf-cyan);
+  outline-offset: 2px;
 }
 
 body {
