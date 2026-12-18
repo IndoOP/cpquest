@@ -40,7 +40,7 @@ export async function getProblemset(forceRefresh = false): Promise<
     const res = await enqueueCFRequest<{
       problems: CFProblem[];
       problemStatistics: CFProblemStatistics[];
-    }>('problemset.problems');
+    }>('problemset.problems', { lang: 'en' });
 
     await db.problemset.put({
       id: 'singleton',
